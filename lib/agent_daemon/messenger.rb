@@ -98,6 +98,9 @@ module AgentDaemon
       @consecutive_errors = 0
       move_to_sent(file)
       Log.info("[Messenger] Sent successfully: #{task_key}")
+    rescue Psych::SyntaxError => e
+      move_to_failed(file)
+      Log.error("[Messenger] Invalid YAML #{File.basename(file)}; moved to failed: #{e.message}")
     rescue => e
       @consecutive_errors += 1
       Log.error("[Messenger] Failed to send #{message_data&.dig('task_key')} (#{@consecutive_errors}/#{MAX_CONSECUTIVE_ERRORS}): #{e.message}")
@@ -112,6 +115,12 @@ module AgentDaemon
       sent_dir = File.join(to_message_path, "sent")
       FileUtils.mkdir_p(sent_dir)
       FileUtils.mv(file, File.join(sent_dir, File.basename(file)))
+    end
+
+    def move_to_failed(file)
+      failed_dir = File.join(to_message_path, "failed")
+      FileUtils.mkdir_p(failed_dir)
+      FileUtils.mv(file, File.join(failed_dir, File.basename(file)))
     end
 
     def route_system_alert(message_data)

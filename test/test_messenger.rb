@@ -133,6 +133,22 @@ class TestMessenger < Minitest::Test
     assert_path_exists ignored_path
   end
 
+  def test_malformed_yaml_is_quarantined_without_blocking_the_queue
+    File.write(File.join(@message_dir, "broken.yml"), "message: |\n  first\n- broken\n")
+    File.write(File.join(@message_dir, "valid.yml"), { "task_key" => "valid", "message" => "ok" }.to_yaml)
+
+    config = ConfigStub.new(mattermost_config, @message_dir)
+    messenger = AgentDaemon::Messenger.new(config, ShutdownStub.new)
+    transport = TransportStub.new
+    messenger.instance_variable_set(:@transport, transport)
+
+    messenger.send(:iterate)
+
+    assert_equal %w[valid], transport.messages.map { |message| message["task_key"] }
+    assert_equal %w[broken.yml], Dir.children(File.join(@message_dir, "failed"))
+    assert_equal %w[valid.yml], Dir.children(File.join(@message_dir, "sent"))
+  end
+
   # An agent that decides it has nothing to add still has to leave a file: a
   # trigger with expects_message_file? set reads a missing one as a failed run
   # and retries it. So silence is stated, not implied — and archiving the file
