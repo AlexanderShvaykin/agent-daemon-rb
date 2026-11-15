@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-11-15
+
 ### Added
 - `pachca` trigger: `threads_require_summon: true` ignores replies in threads that never summoned the agent — nobody named it there, and it has not posted there. A bot hears every thread in the chats it belongs to, and without this each reply costs a full agent run only for the agent to decide to stay silent. Posting counts as summoned so that a thread the agent opened by answering in the channel keeps working. Checked cheapest first — the reply itself, the message the thread hangs off, then the thread — and a summoned thread is remembered for the life of the process. A failed read lets the message through rather than swallowing it; a rate limit is still raised. Off by default.
 - `basecamp` trigger: a poller over the Basecamp notification inbox that turns "@agent, have a look" on a card, to-do or message into an agent run. Listing plus marking read is an explicit ack, the same shape as the `github` and `pachca` triggers, so this needs no webhook and no public URL — 37signals' own connector takes the other road and pays for it with a tunnel to the machine. Gates cheapest first: `type` in `trigger.kinds` (default `Mention`, because Basecamp's own product announcements arrive in the same inbox), `bucket_name` in `trigger.projects`, author in `trigger.allowed_users`.
