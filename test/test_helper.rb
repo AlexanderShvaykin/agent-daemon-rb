@@ -99,6 +99,17 @@ class FakeSuccess < Net::HTTPSuccess
   def body = @fake_body
 end
 
+class FakeClientError < Net::HTTPClientError
+  def initialize(code = "400", body = "bad request")
+    @fake_code = code
+    @fake_body = body
+  end
+
+  def code = @fake_code
+  def body = @fake_body
+  def [](_name) = nil
+end
+
 class FakeServerError < Net::HTTPServerError
   def initialize = nil
 

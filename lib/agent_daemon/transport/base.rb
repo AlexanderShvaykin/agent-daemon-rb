@@ -20,6 +20,10 @@ module AgentDaemon
       end
     end
 
+    # A message the server will never accept as-is (invalid text, HTTP 400 on
+    # upload/post). Retrying cannot help; the Messenger quarantines the file.
+    class PermanentMessageError < StandardError; end
+
     class Base
       def initialize(messenger_config)
         @messenger_config = messenger_config

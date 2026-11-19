@@ -101,6 +101,9 @@ module AgentDaemon
     rescue Psych::SyntaxError => e
       move_to_failed(file)
       Log.error("[Messenger] Invalid YAML #{File.basename(file)}; moved to failed: #{e.message}")
+    rescue Transport::PermanentMessageError => e
+      move_to_failed(file)
+      Log.error("[Messenger] Undeliverable message #{File.basename(file)}; moved to failed: #{e.message}")
     rescue => e
       @consecutive_errors += 1
       Log.error("[Messenger] Failed to send #{message_data&.dig('task_key')} (#{@consecutive_errors}/#{MAX_CONSECUTIVE_ERRORS}): #{e.message}")

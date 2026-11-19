@@ -4,6 +4,7 @@ require "test_helper"
 require "stringio"
 require "tmpdir"
 require "yaml"
+require "json"
 
 class TestMessenger < Minitest::Test
   include LogStubbing
@@ -48,6 +49,24 @@ class TestMessenger < Minitest::Test
     def deliver(message)
       super
       @cancel_flag.set!
+    end
+  end
+
+  class RejectingTransportStub < TransportStub
+    attr_reader :attempts
+
+    def initialize(error_class, rejected_key)
+      super()
+      @error_class = error_class
+      @rejected_key = rejected_key
+      @attempts = []
+    end
+
+    def deliver(message)
+      @attempts << message["task_key"]
+      raise @error_class, "rejected by server" if message["task_key"] == @rejected_key
+
+      super
     end
   end
 
@@ -183,6 +202,78 @@ class TestMessenger < Minitest::Test
     log = capture_log { messenger.send(:iterate) }
 
     assert_match(/Skipping 01ABC\.yml: nobody addressed me/, log)
+  end
+
+  def test_permanent_delivery_error_quarantines_once_and_queue_continues
+    File.write(File.join(@message_dir, "bad.yml"), { "task_key" => "bad", "message" => "too long" }.to_yaml)
+    File.write(File.join(@message_dir, "valid.yml"), { "task_key" => "valid", "message" => "ok" }.to_yaml)
+
+    config = ConfigStub.new(mattermost_config, @message_dir)
+    messenger = AgentDaemon::Messenger.new(config, ShutdownStub.new)
+    transport = RejectingTransportStub.new(AgentDaemon::Transport::PermanentMessageError, "bad")
+    messenger.instance_variable_set(:@transport, transport)
+
+    log = capture_log { messenger.send(:iterate) }
+
+    assert_equal %w[bad valid], transport.attempts
+    assert_equal %w[bad.yml], Dir.children(File.join(@message_dir, "failed"))
+    assert_equal %w[valid.yml], Dir.children(File.join(@message_dir, "sent"))
+    assert_match(/bad\.yml/, log)
+    assert_match(/rejected by server/, log)
+    assert_equal 0, messenger.instance_variable_get(:@consecutive_errors)
+
+    messenger.send(:iterate)
+
+    assert_equal %w[bad valid], transport.attempts, "quarantined file must not be retried"
+  end
+
+  def test_transient_delivery_error_keeps_message_queued
+    File.write(File.join(@message_dir, "retry.yml"), { "task_key" => "retry", "message" => "ok" }.to_yaml)
+
+    config = ConfigStub.new(mattermost_config, @message_dir)
+    messenger = AgentDaemon::Messenger.new(config, ShutdownStub.new)
+    transport = RejectingTransportStub.new(RuntimeError, "retry")
+    messenger.instance_variable_set(:@transport, transport)
+
+    messenger.send(:iterate)
+    messenger.send(:iterate)
+
+    assert_equal %w[retry retry], transport.attempts
+    assert_path_exists File.join(@message_dir, "retry.yml")
+    refute_path_exists File.join(@message_dir, "failed")
+    assert_equal 2, messenger.instance_variable_get(:@consecutive_errors)
+  end
+
+  def test_http_400_from_mattermost_quarantines_yaml_and_next_file_still_delivers
+    http = FakeHttp.new do |req|
+      case req.path
+      when "/api/v4/config/client?format=old" then FakeSuccess.new(JSON.generate("MaxPostSize" => "16383"))
+      when "/api/v4/posts"
+        if JSON.parse(req.body)["message"] == "rejected"
+          FakeClientError.new
+        else
+          FakeSuccess.new(JSON.generate(id: "post1"))
+        end
+      else raise "unexpected request: #{req.method} #{req.path}"
+      end
+    end
+    File.write(File.join(@message_dir, "bad.yml"),
+               { "task_key" => "bad", "channel_id" => "chan1", "message" => "rejected" }.to_yaml)
+    File.write(File.join(@message_dir, "valid.yml"),
+               { "task_key" => "valid", "channel_id" => "chan1", "message" => "ok" }.to_yaml)
+
+    config = ConfigStub.new(mattermost_config, @message_dir)
+    messenger = AgentDaemon::Messenger.new(config, ShutdownStub.new)
+
+    stub_net_http(http) do
+      messenger.send(:iterate)
+      messenger.send(:iterate)
+    end
+
+    assert_equal %w[bad.yml], Dir.children(File.join(@message_dir, "failed"))
+    assert_equal %w[valid.yml], Dir.children(File.join(@message_dir, "sent"))
+    posted = http.requests.select { |r| r.path == "/api/v4/posts" }.map { |r| JSON.parse(r.body)["message"] }
+    assert_equal %w[rejected ok], posted, "quarantined message must not be posted again"
   end
 
   def test_routes_system_alert_to_configured_user_as_separate_post

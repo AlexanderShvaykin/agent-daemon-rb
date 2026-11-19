@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-11-19
+
+### Fixed
+- Mattermost replies exceeding the server's character limit are delivered as one short post with the complete text attached as `reply.md`, preserving the original channel and thread.
+- Invalid Mattermost messages and HTTP 400 rejections when uploading a reply or creating its post move to `failed/` instead of retrying forever. Configuration, authentication, rate-limit and transient server failures remain retryable.
+
 ## [0.24.0] - 2026-11-15
 
 ### Added

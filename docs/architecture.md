@@ -489,8 +489,9 @@ seconds, processing the combined queue in lexicographic filename order. Each
 file must contain at least a `message` key. The Messenger delegates delivery to
 a **transport** chosen by `messenger.type`, then moves the file to a `sent/`
 subdirectory on success without changing its basename or extension. A file with
-malformed YAML moves to `failed/` instead of blocking the queue or being retried
-forever.
+malformed YAML or a transport's permanent message error moves to `failed/`
+instead of blocking the queue or being retried forever. Transient delivery
+failures leave the file queued for another attempt.
 
 Three consecutive send failures log a critical warning but do not escalate
 further (there is no meta-notification path for the notifier itself).
@@ -518,9 +519,19 @@ valid values. Adding a transport means a new `transport/<name>.rb` plus a
   `channel_id` (skips all name resolution) → `user` (DM) → `channel` (named) →
   `default_channel`. An optional `root_id` threads the post as a reply. Posts
   via `POST /api/v4/posts` with `{channel_id, message}` (plus `root_id` when
-  set). The `channel_id`/`root_id` pair is what the mattermost *trigger*
-  consumer copies from a mention work-item so the agent's answer lands back in
-  the originating thread. stdlib only (`Net::HTTP`, `json`, `uri`).
+  set). The server's `MaxPostSize` is read from
+  `GET /api/v4/config/client?format=old` and cached for the transport's lifetime.
+  Replies exceeding that Unicode-character limit are uploaded in full as
+  `reply.md` through `POST /api/v4/files`, then delivered as one short post with
+  `file_ids` in the same channel/thread. The multipart file preserves the original
+  UTF-8 bytes; the post is not created unless the upload returns a file id.
+  Invalid message text and HTTP 400 from reply upload/post creation are permanent
+  message errors; lookup/configuration, authentication, rate-limit and transient
+  failures remain retryable. A retry after an upload succeeds but the post fails
+  may upload another copy of the file.
+  The `channel_id`/`root_id` pair is what the mattermost *trigger* consumer copies
+  from a mention work-item so the agent's answer lands back in the originating
+  thread. stdlib only (`Net::HTTP`, `json`, `uri`, `securerandom`).
 - **`pachca`** (`transport/pachca.rb`): posts via `POST /messages` with one bot
   token. Half the mattermost transport is a cache of name-to-id lookups; none
   of that exists here, because Pachca addresses everything by numeric id — the
