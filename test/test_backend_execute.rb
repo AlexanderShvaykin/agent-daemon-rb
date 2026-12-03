@@ -118,6 +118,49 @@ class TestBackendExecute < Minitest::Test
     ENV.delete("AGENT_DAEMON_TEST_SHARED")
   end
 
+  def test_rbenv_injection_is_undone_for_the_child
+    saved = ENV.to_h.slice("PATH", "RBENV_VERSION", "RBENV_DIR", "RBENV_ORIG_PATH")
+    ENV["RBENV_ORIG_PATH"] = "/usr/bin:/bin"
+    ENV["RBENV_VERSION"] = "3.4.4"
+    ENV["RBENV_DIR"] = "/srv/daemon"
+    ENV["PATH"] = "/rbenv/versions/3.4.4/bin:/usr/bin:/bin"
+
+    result = @backend.call('echo "$PATH|${RBENV_VERSION-unset}|${RBENV_DIR-unset}|${RBENV_ORIG_PATH-unset}"', timeout: 5)
+
+    assert_equal "/usr/bin:/bin|unset|unset|unset", result.stdout.strip
+    assert_equal "3.4.4", ENV["RBENV_VERSION"], "the parent environment must stay untouched"
+  ensure
+    %w[PATH RBENV_VERSION RBENV_DIR RBENV_ORIG_PATH].each { |k| ENV[k] = saved[k] }
+  end
+
+  def test_runner_env_overrides_the_restored_path
+    saved = ENV.to_h.slice("PATH", "RBENV_ORIG_PATH")
+    ENV["RBENV_ORIG_PATH"] = "/usr/bin:/bin"
+    backend = TestableBackend.new(
+      { "name" => "env", "timeout" => 10, "env" => { "PATH" => "/opt/agent/bin:/usr/bin:/bin" } },
+      @shutdown, message_dir: Dir.tmpdir, project_path: Dir.tmpdir
+    )
+
+    result = backend.call('echo "$PATH"', timeout: 5)
+
+    assert_equal "/opt/agent/bin:/usr/bin:/bin", result.stdout.strip
+  ensure
+    %w[PATH RBENV_ORIG_PATH].each { |k| ENV[k] = saved[k] }
+  end
+
+  # Without rbenv there is nothing to undo, and PATH must not be unset.
+  def test_without_rbenv_the_environment_is_left_alone
+    saved = ENV.to_h.slice("RBENV_ORIG_PATH", "RBENV_VERSION")
+    ENV.delete("RBENV_ORIG_PATH")
+    ENV["RBENV_VERSION"] = "system"
+
+    result = @backend.call('echo "$PATH|$RBENV_VERSION"', timeout: 5)
+
+    assert_equal "#{ENV["PATH"]}|system", result.stdout.strip
+  ensure
+    %w[RBENV_ORIG_PATH RBENV_VERSION].each { |k| ENV[k] = saved[k] }
+  end
+
   def test_failed_command
     result = @backend.call("exit 7", timeout: 5)
     assert_equal :failed, result.reason
