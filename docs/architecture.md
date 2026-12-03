@@ -397,6 +397,16 @@ reaches every runner's agent, so a per-runner credential (e.g. a reviewer bot's
 prompt template variables, and values that come from `secret('KEY')` are already
 redacted from console output and history.
 
+Before `env:` is applied, the child's environment is cleaned of rbenv's
+injection. A daemon started through an rbenv shim carries `RBENV_VERSION`,
+`RBENV_DIR` (the daemon's cwd, where rbenv looks for `.ruby-version`) and the
+version's `bin` at the front of `PATH`, which would pin every agent — and every
+`ruby`/`bundle` it runs in a project — to the daemon's ruby. When
+`RBENV_ORIG_PATH` is present, `PATH` is restored from it and those three
+variables are unset, so shims resolve the project's `.ruby-version` as in an
+interactive shell. Without `RBENV_ORIG_PATH` rbenv never ran and the environment
+is passed through unchanged. A runner's `env:` still wins, `PATH` included.
+
 The named form exists because the Hash form inherits none of the flags a backend
 builds for itself. Writing `claude` as a raw command means restating `--add-dir`,
 `--model`, `--agent`, `--output-format` and `--dangerously-skip-permissions` by

@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+- Agents no longer inherit the daemon's rbenv ruby. A daemon started through an rbenv shim passed `RBENV_VERSION`, `RBENV_DIR` and the version's `bin` dir in `PATH` to every agent, so `ruby`/`bundle` in a project ran the daemon's version instead of the project's `.ruby-version`. When `RBENV_ORIG_PATH` is set, the child's `PATH` is restored from it and the three rbenv variables are unset; a runner's `env:` still overrides. rbenv records `RBENV_ORIG_PATH` only once per process tree, so a daemon launched from under another rbenv-run process gets that process's original `PATH`.
+
 ## [0.24.1] - 2026-11-19
 
 ### Fixed

@@ -135,7 +135,7 @@ module AgentDaemon
 
         # The runner's `env:` is layered over the process environment for this
         # child only; the fallback agent goes through here too.
-        Open3.popen3(@runner_config.fetch("env", {}), cmd, pgroup: true) do |stdin, out, err, wait_thr|
+        Open3.popen3(child_env, cmd, pgroup: true) do |stdin, out, err, wait_thr|
           stdin.close
           pid = wait_thr.pid
           @current_pid = pid
@@ -199,6 +199,24 @@ module AgentDaemon
         # `reason` is nil here when the body raised before a terminal reason
         # was assigned; sinks accept nil as an opaque "run aborted" value.
         @sinks.end_output_run(run_id, reason)
+      end
+
+      # The child's environment: the process environment with rbenv's
+      # injection undone, then the runner's `env:` on top. A daemon started
+      # through an rbenv shim carries RBENV_VERSION, RBENV_DIR (the daemon's
+      # own cwd, where rbenv looks for .ruby-version) and the version's bin dir
+      # at the front of PATH, so an agent working in a project would run the
+      # daemon's ruby instead of the project's. rbenv saves the PATH it was
+      # given in RBENV_ORIG_PATH; without that variable rbenv never ran and
+      # there is nothing to undo — never set PATH to nil, which would unset it.
+      def child_env
+        orig_path = ENV["RBENV_ORIG_PATH"]
+        scrub = if orig_path
+          { "RBENV_VERSION" => nil, "RBENV_DIR" => nil, "RBENV_ORIG_PATH" => nil, "PATH" => orig_path }
+        else
+          {}
+        end
+        scrub.merge(@runner_config.fetch("env", {}))
       end
 
       # The single ingress for agent output: every chunk — read in the select
