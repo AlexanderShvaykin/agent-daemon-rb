@@ -102,7 +102,11 @@ module AgentDaemon
     def reactor_factory_for(mattermost_runners)
       lambda do
         listeners = mattermost_runners.map do |runner_config|
-          Mattermost::Listener.new(runner_config.fetch("trigger"), @shutdown_flag)
+          Mattermost::Listener.new(
+            runner_config.fetch("trigger"),
+            @shutdown_flag,
+            listener_id: runner_config.fetch("name")
+          )
         end
         Mattermost::Reactor.new(listeners, @shutdown_flag)
       end

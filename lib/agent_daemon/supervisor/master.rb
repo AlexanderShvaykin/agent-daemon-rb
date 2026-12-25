@@ -552,14 +552,17 @@ module AgentDaemon
       # listeners (accepted AD-13 caveat) — a mattermost runner's own
       # supervisor cycles only its file-poll consumer, never the listener.
       def build_reactor_factory
-        mattermost_runners = @config.workflows.flat_map do |workflow|
-          workflow[:config].runners.select { |r| r.dig("trigger", "type") == "mattermost" }
+        mattermost_entries = @config.workflows.flat_map do |workflow|
+          workflow[:config].runners
+                           .select { |r| r.dig("trigger", "type") == "mattermost" }
+                           .map { |runner_config| [workflow[:name], runner_config] }
         end
-        return if mattermost_runners.empty?
+        return if mattermost_entries.empty?
 
         @entity_factories[:mattermost_reactor] = lambda do |bundle, cancel_token = nil|
-          listeners = mattermost_runners.map do |runner_config|
-            Mattermost::Listener.new(runner_config.fetch("trigger"), @shutdown_flag)
+          listeners = mattermost_entries.map do |workflow_name, runner_config|
+            listener_id = RunnerIdentity.new(workflow: workflow_name, runner: runner_config.fetch("name")).log_tag
+            Mattermost::Listener.new(runner_config.fetch("trigger"), @shutdown_flag, listener_id: listener_id)
           end
           Mattermost::Reactor.new(listeners, @shutdown_flag, sinks: bundle, cancel_flag: cancel_token)
         end

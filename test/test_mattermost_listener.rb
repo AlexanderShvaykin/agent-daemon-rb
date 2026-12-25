@@ -292,4 +292,193 @@ class TestMattermostListener < Minitest::Test
 
     assert ::File.exist?(item_path("p1100")), "listener must create the inbox dir before writing"
   end
+
+  # ---- WebSocket heartbeat, auth timeout, single-flight reconnect, metrics ----
+
+  class FakeWebSocket
+    attr_reader :sent, :pings, :closed
+
+    def initialize
+      @handlers = Hash.new { |h, k| h[k] = [] }
+      @sent = []
+      @pings = []
+      @closed = 0
+    end
+
+    def on(event, &block)
+      @handlers[event] << block
+    end
+
+    def emit(event, payload = nil)
+      @handlers[event].each { |h| h.call(payload) }
+    end
+
+    def send(data)
+      @sent << data
+    end
+
+    def ping(message = "", &callback)
+      @pings << [message, callback]
+    end
+
+    def close
+      @closed += 1
+    end
+  end
+
+  class FakeReconciler
+    attr_reader :triggers
+
+    def initialize
+      @triggers = []
+    end
+
+    def trigger(reason)
+      @triggers << reason
+    end
+  end
+
+  def test_heartbeat_timeout_forces_reconnect_and_ignores_stale_close
+    now = 100.0
+    events = []
+    sockets = []
+    scheduled = []
+    listener = AgentDaemon::Mattermost::Listener.new(
+      trigger_config("heartbeat" => { "interval_seconds" => 30, "timeout_seconds" => 90, "auth_timeout_seconds" => 15 }),
+      AgentDaemon::ShutdownFlag.new,
+      listener_id: "wf:hb",
+      on_event: ->(ev) { events << ev },
+      clock: -> { now }
+    )
+    listener.define_singleton_method(:build_client) do
+      ws = FakeWebSocket.new
+      sockets << ws
+      ws
+    end
+    listener.define_singleton_method(:schedule_once) do |delay, &block|
+      token = [:once, delay, block]
+      scheduled << token
+      token
+    end
+    listener.define_singleton_method(:schedule_periodic) { |_interval, &block| [:periodic, block] }
+    listener.define_singleton_method(:cancel_timer_safely) { |_timer| nil }
+
+    listener.send(:connect_websocket)
+    ws1 = sockets.first
+    ws1.emit(:open)
+    listener.on_message(JSON.generate("event" => "hello", "seq" => 1, "data" => {}))
+    assert_equal :connected, listener.ws_state
+
+    # Simulate pong arriving at t=140s — keeps connection healthy at t=190s.
+    now = 140.0
+    listener.send(:send_ping)
+    assert_equal 1, ws1.pings.size
+    ws1.pings.last.last.call
+    assert listener.metrics_snapshot["last_pong_at"]
+
+    now = 190.0
+    listener.send(:check_heartbeat_timeout)
+    assert_equal :connected, listener.ws_state
+    assert_equal 0, ws1.closed
+
+    # Silence for >= 90s forces close and schedules reconnect.
+    now = 235.0
+    listener.send(:check_heartbeat_timeout)
+    assert_equal 1, ws1.closed
+    assert_equal :reconnecting, listener.ws_state
+    assert_equal 1, listener.metrics_snapshot["reconnect_count"]
+    assert_equal 1, scheduled.count { |t| t[0] == :once && t[1] == 1 }
+    assert(events.any? { |ev| ev["event"] == "mattermost.ws.heartbeat_timeout" })
+
+    # Delayed :close from the dead socket must be ignored (no second reconnect).
+    ws1.emit(:close)
+    assert_equal 1, listener.metrics_snapshot["reconnect_count"]
+    assert_equal 1, scheduled.count { |t| t[0] == :once && t[1] == 1 }
+  end
+
+  def test_auth_timeout_forces_reconnect_and_reconnect_triggers_reconciler
+    now = 10.0
+    sockets = []
+    scheduled = []
+    events = []
+    reconciler = FakeReconciler.new
+    listener = AgentDaemon::Mattermost::Listener.new(
+      trigger_config("heartbeat" => { "interval_seconds" => 30, "timeout_seconds" => 90, "auth_timeout_seconds" => 15 }),
+      AgentDaemon::ShutdownFlag.new,
+      listener_id: "wf:auth",
+      on_event: ->(ev) { events << ev },
+      clock: -> { now }
+    )
+    listener.instance_variable_set(:@reconciler, reconciler)
+    listener.define_singleton_method(:build_client) do
+      ws = FakeWebSocket.new
+      sockets << ws
+      ws
+    end
+    listener.define_singleton_method(:schedule_once) do |delay, &block|
+      token = [:once, delay, block]
+      scheduled << token
+      token
+    end
+    listener.define_singleton_method(:schedule_periodic) { |_interval, &block| [:periodic, block] }
+    listener.define_singleton_method(:cancel_timer_safely) { |_timer| nil }
+
+    listener.send(:connect_websocket)
+    ws1 = sockets.first
+    ws1.emit(:open)
+    assert_equal :authenticating, listener.ws_state
+    assert_equal 1, scheduled.size
+
+    # Fire auth timeout before hello arrives.
+    scheduled.pop[2].call
+    assert_equal 1, ws1.closed
+    assert_equal :reconnecting, listener.ws_state
+    assert_equal 1, listener.metrics_snapshot["reconnect_count"]
+    assert(events.any? { |ev| ev["event"] == "mattermost.ws.auth_timeout" })
+
+    # Fire reconnect timer, connect, authenticate twice -> second hello triggers reconciler.
+    scheduled.pop[2].call
+    ws2 = sockets.last
+    ws2.emit(:open)
+    listener.on_message(JSON.generate("event" => "hello", "seq" => 1, "data" => {}))
+    assert_equal [], reconciler.triggers
+
+    listener.send(:force_reconnect!, "simulated drop")
+    scheduled.pop[2].call
+    ws3 = sockets.last
+    ws3.emit(:open)
+    listener.on_message(JSON.generate("event" => "hello", "seq" => 1, "data" => {}))
+    assert_equal [:reconnect], reconciler.triggers
+    assert_equal AgentDaemon::Mattermost::Listener::INITIAL_BACKOFF, listener.backoff
+  end
+
+  def test_single_flight_reconnect_prevents_duplicate_timers
+    sockets = []
+    scheduled = []
+    listener = AgentDaemon::Mattermost::Listener.new(
+      trigger_config,
+      AgentDaemon::ShutdownFlag.new,
+      listener_id: "wf:sf"
+    )
+    listener.define_singleton_method(:build_client) do
+      ws = FakeWebSocket.new
+      sockets << ws
+      ws
+    end
+    listener.define_singleton_method(:schedule_once) do |delay, &block|
+      token = [:once, delay, block]
+      scheduled << token
+      token
+    end
+    listener.define_singleton_method(:schedule_periodic) { |_interval, &block| [:periodic, block] }
+    listener.define_singleton_method(:cancel_timer_safely) { |_timer| nil }
+
+    listener.send(:connect_websocket)
+    listener.send(:schedule_reconnect, "reason 1")
+    listener.send(:schedule_reconnect, "reason 2")
+    listener.send(:schedule_reconnect, "reason 3")
+
+    assert_equal 1, scheduled.size
+    assert_equal 1, listener.metrics_snapshot["reconnect_count"]
+  end
 end

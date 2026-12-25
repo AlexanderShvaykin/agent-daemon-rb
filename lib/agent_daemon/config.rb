@@ -38,7 +38,24 @@ module AgentDaemon
 
     TRACKER_TRIGGER_DEFAULTS    = { "interval" => 60, "jitter" => 5 }.freeze
     FILE_TRIGGER_DEFAULTS       = { "interval" => 10, "jitter" => 5 }.freeze
-    MATTERMOST_TRIGGER_DEFAULTS = { "interval" => 2, "jitter" => 0 }.freeze
+    MATTERMOST_HEARTBEAT_DEFAULTS = {
+      "interval_seconds" => 30,
+      "timeout_seconds" => 90,
+      "auth_timeout_seconds" => 15
+    }.freeze
+    MATTERMOST_RECONCILIATION_DEFAULTS = {
+      "enabled" => false,
+      "interval_seconds" => 60,
+      "overlap_seconds" => 60,
+      "max_replay_age_seconds" => 1800,
+      "state_dir" => nil
+    }.freeze
+    MATTERMOST_TRIGGER_DEFAULTS = {
+      "interval" => 2,
+      "jitter" => 0,
+      "heartbeat" => MATTERMOST_HEARTBEAT_DEFAULTS,
+      "reconciliation" => MATTERMOST_RECONCILIATION_DEFAULTS
+    }.freeze
     PACHCA_TRIGGER_DEFAULTS     = { "interval" => 5, "jitter" => 1 }.freeze
     # Far slower than a chat trigger on purpose: nobody waits seconds for a
     # code review, and polling the notification inbox spends GitHub rate limit.
@@ -188,6 +205,14 @@ module AgentDaemon
         trigger["input_dir"]   ||= "mentions/#{name}/inbox"
         trigger["archive_dir"] ||= "mentions/#{name}/done"
         trigger["failed_dir"]  ||= "mentions/#{name}/failed"
+        reconciliation = trigger["reconciliation"]
+        if reconciliation.is_a?(Hash)
+          if reconciliation["state_dir"].is_a?(String) && !reconciliation["state_dir"].empty?
+            reconciliation["state_dir"] = File.expand_path(reconciliation["state_dir"], @data["project_path"] || "")
+          elsif reconciliation["state_dir"].nil? && reconciliation["enabled"] == true
+            reconciliation["state_dir"] = File.expand_path("mentions/#{name}/state", @data["project_path"] || "")
+          end
+        end
         resolve_trigger_dirs(trigger)
       when "pachca"
         # No work dirs: the poller acknowledges an event by deleting it from
@@ -555,6 +580,8 @@ module AgentDaemon
         unless trigger["interval"].is_a?(Integer) && trigger["interval"] > 0
           errors << "runner #{runner_label.inspect}: trigger.interval must be a positive Integer"
         end
+        errors.concat(validate_mattermost_heartbeat(runner_label, trigger["heartbeat"]))
+        errors.concat(validate_mattermost_reconciliation(runner_label, trigger["reconciliation"]))
       when "pachca"
         unless trigger["token"].is_a?(String) && !trigger["token"].empty?
           errors << "runner #{runner_label.inspect}: trigger.token is required (String)"
@@ -648,6 +675,62 @@ module AgentDaemon
         unless trigger["interval"].is_a?(Integer) && trigger["interval"] > 0
           errors << "runner #{runner_label.inspect}: trigger.interval must be a positive Integer"
         end
+      end
+
+      errors
+    end
+
+    def validate_mattermost_heartbeat(runner_label, heartbeat)
+      unless heartbeat.is_a?(Hash)
+        return ["runner #{runner_label.inspect}: trigger.heartbeat must be a Hash"]
+      end
+
+      errors = []
+      interval = heartbeat["interval_seconds"]
+      timeout = heartbeat["timeout_seconds"]
+      auth_timeout = heartbeat["auth_timeout_seconds"]
+
+      unless positive_integer?(interval)
+        errors << "runner #{runner_label.inspect}: trigger.heartbeat.interval_seconds must be a positive Integer"
+      end
+      unless positive_integer?(timeout)
+        errors << "runner #{runner_label.inspect}: trigger.heartbeat.timeout_seconds must be a positive Integer"
+      end
+      if positive_integer?(interval) && positive_integer?(timeout) && timeout <= interval
+        errors << "runner #{runner_label.inspect}: trigger.heartbeat.timeout_seconds must be greater than interval_seconds"
+      end
+      unless positive_integer?(auth_timeout)
+        errors << "runner #{runner_label.inspect}: trigger.heartbeat.auth_timeout_seconds must be a positive Integer"
+      end
+
+      errors
+    end
+
+    def validate_mattermost_reconciliation(runner_label, reconciliation)
+      unless reconciliation.is_a?(Hash)
+        return ["runner #{runner_label.inspect}: trigger.reconciliation must be a Hash"]
+      end
+
+      errors = []
+      enabled = reconciliation["enabled"]
+      unless enabled == true || enabled == false
+        errors << "runner #{runner_label.inspect}: trigger.reconciliation.enabled must be a boolean"
+      end
+      unless positive_integer?(reconciliation["interval_seconds"])
+        errors << "runner #{runner_label.inspect}: trigger.reconciliation.interval_seconds must be a positive Integer"
+      end
+      overlap = reconciliation["overlap_seconds"]
+      unless overlap.is_a?(Integer) && overlap >= 0
+        errors << "runner #{runner_label.inspect}: trigger.reconciliation.overlap_seconds must be a non-negative Integer"
+      end
+      unless positive_integer?(reconciliation["max_replay_age_seconds"])
+        errors << "runner #{runner_label.inspect}: trigger.reconciliation.max_replay_age_seconds must be a positive Integer"
+      end
+      state_dir = reconciliation["state_dir"]
+      if !state_dir.nil? && (!state_dir.is_a?(String) || state_dir.empty?)
+        errors << "runner #{runner_label.inspect}: trigger.reconciliation.state_dir must be a non-empty String"
+      elsif enabled == true && (!state_dir.is_a?(String) || state_dir.empty?)
+        errors << "runner #{runner_label.inspect}: trigger.reconciliation.state_dir is required when enabled"
       end
 
       errors

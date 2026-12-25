@@ -163,6 +163,18 @@ runners:
   #     # input_dir: mentions/mentions/inbox
   #     # archive_dir: mentions/mentions/done
   #     # failed_dir: mentions/mentions/failed
+  #     # Optional WebSocket heartbeat / pong timeout settings (defaults shown):
+  #     # heartbeat:
+  #     #   interval_seconds: 30
+  #     #   timeout_seconds: 90
+  #     #   auth_timeout_seconds: 15
+  #     # Optional REST reconciliation for recovering missed mentions (off by default):
+  #     # reconciliation:
+  #     #   enabled: true
+  #     #   interval_seconds: 60
+  #     #   overlap_seconds: 60
+  #     #   max_replay_age_seconds: 1800
+  #     #   state_dir: mentions/mentions/state   # or absolute path
   #   prompt_template: prompts/mention.txt
   #   message_dir: to_message   # where the reply YAML is written (default to_message)
   #   # output_dir: to_message  # set if the agent writes other message files

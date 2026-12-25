@@ -44,11 +44,26 @@ module AgentDaemon
 
         EM.run do
           prepared.each(&:start)
-          EM.add_periodic_timer(1) { EM.stop if stopping? }
+          EM.add_periodic_timer(1) do
+            if stopping?
+              prepared.each { |listener| listener.stop_websocket if listener.respond_to?(:stop_websocket) }
+              EM.stop
+            end
+          end
         end
 
         @sinks.publish_state(status: :stopped) unless cancelling?
         Log.info("[Mattermost::Reactor] Thread stopping gracefully")
+      ensure
+        prepared&.each { |listener| listener.stop if listener.respond_to?(:stop) }
+      end
+
+      def metrics
+        @listeners.each_with_object({}) do |listener, acc|
+          next unless listener.respond_to?(:metrics_snapshot) && listener.respond_to?(:listener_id)
+
+          acc[listener.listener_id] = listener.metrics_snapshot
+        end
       end
 
       # Calls #prepare on each listener, dropping (and logging) any that raise so

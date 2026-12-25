@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-25
+
+### Added
+- Reliable Mattermost mention delivery (WebSocket liveness + off-reactor REST reconciliation, stdlib only):
+  - `Mattermost::Listener`: replaces Faye's fire-and-forget `ping: 30` with callback-tracked `ping`/`pong` heartbeats (`heartbeat.interval_seconds`, default 30s; `heartbeat.timeout_seconds`, default 90s), authentication `hello` timeout (`heartbeat.auth_timeout_seconds`, default 15s), connection-generation fencing so delayed `:close` events from dead sockets are ignored, and a single-flight reconnect guard so simultaneous failures cannot schedule duplicate reconnects.
+  - `Mattermost::Reconciler`: optional REST-API recovery loop (`reconciliation.enabled`, default `false` for backward compatibility) running in its own per-listener thread outside EventMachine so a hung REST API never stalls the reactor or other listeners. Runs on startup, after each successful reconnect, and periodically (`reconciliation.interval_seconds`, default 60s), handles channel and thread pagination, applies mention/DM rules equivalent to WebSocket, re-reads with `overlap_seconds` (default 60s), skips and records commands older than `max_replay_age_seconds` (default 1800s) for manual review instead of auto-executing them, and only advances the channel cursor when REST and work-item writes succeed.
+  - `Mattermost::CheckpointStore`: atomic per-listener JSON state store (`<state_dir>/<listener_id>.json`) holding per-channel cursors, recorded `stale_skips`, and the latest `health` metrics snapshot. First enable anchors cursors at the current time without backfilling history.
+  - `Mattermost::WorkItemStore`: single mutex-synchronized atomic YAML publisher shared by WebSocket and REST (`inbox -> done -> failed` lifecycle check plus bounded in-memory seen set), strictly deduplicating by `post_id` (multiple commands in one thread produce separate work-items).
+  - `Mattermost::Metrics`: per-listener observability metrics (`websocket_state`, `last_pong_at`, `last_confirmed_at`, `reconnect_count`, `last_reconcile_at`, `recovered_mentions`, `duplicates_prevented`, `stale_skips`, `rest_errors`, `state_errors`) and structured JSON log events. `Reactor#metrics` exposes snapshots across listeners.
+  - Config validation and defaults for `trigger.heartbeat` and `trigger.reconciliation` (with `state_dir` resolving relative to `project_path`, or defaulting to `mentions/<name>/state` when enabled).
+
 ## [0.24.2] - 2026-12-03
 
 ### Fixed

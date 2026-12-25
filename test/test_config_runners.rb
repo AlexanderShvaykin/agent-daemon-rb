@@ -269,6 +269,87 @@ class TestConfigRunners < Minitest::Test
       assert_equal File.join(project_path, "mentions/mention-bot/inbox"),  trigger["input_dir"]
       assert_equal File.join(project_path, "mentions/mention-bot/done"),   trigger["archive_dir"]
       assert_equal File.join(project_path, "mentions/mention-bot/failed"), trigger["failed_dir"]
+      assert_equal(
+        { "interval_seconds" => 30, "timeout_seconds" => 90, "auth_timeout_seconds" => 15 },
+        trigger["heartbeat"]
+      )
+      assert_equal(
+        {
+          "enabled" => false,
+          "interval_seconds" => 60,
+          "overlap_seconds" => 60,
+          "max_replay_age_seconds" => 1800,
+          "state_dir" => nil
+        },
+        trigger["reconciliation"]
+      )
+    end
+  end
+
+  def test_mattermost_reconciliation_state_dir_resolution_and_defaults
+    Dir.mktmpdir do |dir|
+      project_path = with_project(dir)
+
+      runner_default = mattermost_runner
+      runner_default["trigger"]["reconciliation"] = { "enabled" => true }
+      path = write_config(dir, base_config(project_path, [runner_default]))
+      cfg = AgentDaemon::Config.new(path)
+      assert_equal File.join(project_path, "mentions/mention-bot/state"),
+                   cfg.runners.first.dig("trigger", "reconciliation", "state_dir")
+
+      runner_rel = mattermost_runner
+      runner_rel["trigger"]["reconciliation"] = { "enabled" => true, "state_dir" => "custom/state" }
+      path_rel = write_config(dir, base_config(project_path, [runner_rel]))
+      cfg_rel = AgentDaemon::Config.new(path_rel)
+      assert_equal File.join(project_path, "custom/state"),
+                   cfg_rel.runners.first.dig("trigger", "reconciliation", "state_dir")
+
+      abs_state = File.join(dir, "abs-state")
+      runner_abs = mattermost_runner
+      runner_abs["trigger"]["reconciliation"] = { "enabled" => true, "state_dir" => abs_state }
+      runner_abs["trigger"]["heartbeat"] = { "interval_seconds" => 15, "timeout_seconds" => 45, "auth_timeout_seconds" => 10 }
+      path_abs = write_config(dir, base_config(project_path, [runner_abs]))
+      cfg_abs = AgentDaemon::Config.new(path_abs)
+      assert_equal abs_state, cfg_abs.runners.first.dig("trigger", "reconciliation", "state_dir")
+      assert_equal 45, cfg_abs.runners.first.dig("trigger", "heartbeat", "timeout_seconds")
+    end
+  end
+
+  def test_rejects_invalid_mattermost_heartbeat_and_reconciliation
+    bad_heartbeats = [
+      { "interval_seconds" => 30, "timeout_seconds" => 30, "auth_timeout_seconds" => 15 },
+      { "interval_seconds" => 0, "timeout_seconds" => 90, "auth_timeout_seconds" => 15 },
+      { "interval_seconds" => 30, "timeout_seconds" => 90, "auth_timeout_seconds" => -1 },
+      "bad"
+    ]
+    bad_heartbeats.each do |hb|
+      Dir.mktmpdir do |dir|
+        project_path = with_project(dir)
+        runner = mattermost_runner
+        runner["trigger"]["heartbeat"] = hb
+        path = write_config(dir, base_config(project_path, [runner]))
+        err = assert_raises(AgentDaemon::ConfigError) { AgentDaemon::Config.new(path) }
+        assert_includes err.message, "trigger.heartbeat"
+      end
+    end
+
+    bad_reconciliations = [
+      { "enabled" => "yes" },
+      { "enabled" => true, "interval_seconds" => 0 },
+      { "enabled" => true, "overlap_seconds" => -5 },
+      { "enabled" => true, "max_replay_age_seconds" => 0 },
+      { "enabled" => true, "state_dir" => "" },
+      "bad"
+    ]
+    bad_reconciliations.each do |rec|
+      Dir.mktmpdir do |dir|
+        project_path = with_project(dir)
+        runner = mattermost_runner
+        runner["trigger"]["reconciliation"] = rec
+        path = write_config(dir, base_config(project_path, [runner]))
+        err = assert_raises(AgentDaemon::ConfigError) { AgentDaemon::Config.new(path) }
+        assert_includes err.message, "trigger.reconciliation"
+      end
     end
   end
 

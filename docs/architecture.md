@@ -119,14 +119,39 @@ across two cooperating pieces plus the shared reactor:
   the existing filters: the event's `team_id` matches the configured team (so a
   like-named channel in another team cannot trigger), its name is in the
   runner's `channels` allowlist, and its `mentions` include the bot id. The
-  listener then de-duplicates by post id (checked across
-  the inbox, done, and failed dirs). A qualifying post is written as a
-  `<post_id>.yml` work-item into the inbox, carrying `message`, `channel_id`,
-  `root_id` (the post's thread root, falling back to its own id for a top-level
-  post), `sender`, `channel_name`, `post_id`, and `created_at`. On socket close
-  it reconnects with capped exponential backoff (1s → 30s); the backoff resets
-  only on the server's `hello` event (auth confirmed), so a bad token — which
-  still opens the socket — keeps backing off instead of hot-looping.
+  listener then de-duplicates strictly by post id via the shared,
+  mutex-synchronized **`Mattermost::WorkItemStore`** (bounded in-memory seen set
+  plus `inbox -> done -> failed` lifecycle check) and atomically publishes a
+  `<post_id>.yml` work-item into the inbox (temp file + `fsync` + `rename`),
+  carrying `message`, `channel_id`, `root_id` (the post's thread root, falling
+  back to its own id for a top-level post), `sender`, `channel_name`, `post_id`,
+  `created_at`, and `source`. Because `faye-websocket`'s built-in `ping:` option
+  never verifies `pong`, the listener drives pings directly with pong callbacks
+  and a watchdog (`heartbeat.interval_seconds` / `timeout_seconds`, default
+  30s / 90s), enforces an authentication `hello` timeout
+  (`heartbeat.auth_timeout_seconds`, default 15s), fences callbacks by a
+  monotonic connection generation, and uses a single-flight reconnect guard with
+  capped exponential backoff (1s → 30s, reset only on `hello`).
+
+- **`Mattermost::Reconciler`** — optional per-listener REST recovery loop
+  (`reconciliation.enabled`, default `false`). Runs strictly outside the
+  EventMachine reactor in its own background thread so a hung REST API never
+  blocks the reactor or other listeners. Runs at startup, after each successful
+  reconnect, and periodically (`interval_seconds`, default 60s) with an overlap
+  window (`overlap_seconds`, default 60s). Handles channel and thread
+  pagination, uses the same mention/DM qualification rules and `WorkItemStore`
+  as WebSocket, refuses to auto-replay mentions older than
+  `max_replay_age_seconds` (default 1800s — recording them as `stale_skips` for
+  manual review), and advances per-channel cursors only after REST and write
+  calls succeed.
+
+- **`Mattermost::CheckpointStore` & `Mattermost::Metrics`** — atomic
+  per-listener JSON state store (`<state_dir>/<listener_id>.json`) persisting
+  monotonic per-channel cursors, recorded `stale_skips`, and the latest `health`
+  metrics snapshot (WebSocket state, `last_pong_at`, reconnects, last successful
+  reconcile, recovered mentions, prevented duplicates, stale skips, REST/state
+  errors), paired with structured JSON log events. First enable anchors each
+  channel cursor at the current time without backfilling history.
 
 - **`Mattermost::Reactor`** — the single shared EventMachine reactor thread that
   hosts *every* listener. EventMachine's reactor is a process singleton
